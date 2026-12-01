@@ -23,7 +23,7 @@ import (
 
 // usage returns the canonical CLI usage error for unknown or missing commands.
 func usage() error {
-	return errors.New("usage: infrasible-agent run|config validate|health status|storage status|storage cleanup --dry-run|storage cleanup --safe [--config=PATH]")
+	return errors.New("usage: infrasible-agent run|version [--json]|config validate|health status|storage status|storage cleanup --dry-run|storage cleanup --safe|history [--range=15m|1h|6h|24h|7d|30d] [--config=PATH]")
 }
 
 // run enforces the Linux-only gate then delegates to dispatch.
@@ -47,6 +47,24 @@ func dispatch(args []string) error {
 	}
 	args = kept
 	if len(args) == 0 {
+		return usage()
+	}
+	if args[0] == "version" {
+		if len(args) == 1 {
+			fmt.Println(agentVersion)
+			return nil
+		}
+		if len(args) == 2 && args[1] == "--json" {
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"agent_version":  agentVersion,
+				"protocol_major": protocolMajor,
+				"protocol_minor": protocolMinor,
+				"schema_version": "2.0",
+				"os":             runtime.GOOS,
+				"arch":           runtime.GOARCH,
+				"capabilities":   []string{"daemon", "live", "history", "sqlite"},
+			})
+		}
 		return usage()
 	}
 	c, e := config.Load(configPath)
@@ -116,6 +134,28 @@ func dispatch(args []string) error {
 			}
 			return json.NewEncoder(os.Stdout).Encode(result)
 		}
+	}
+	if len(args) >= 1 && args[0] == "history" {
+		rangeKey := "24h"
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "--range=") {
+				rangeKey = strings.TrimPrefix(a, "--range=")
+			} else {
+				return usage()
+			}
+		}
+		s, e := storage.OpenExisting(c.DataPath)
+		if e != nil {
+			return e
+		}
+		defer s.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, e := s.History(ctx, rangeKey, time.Now())
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(res)
 	}
 	return usage()
 }
